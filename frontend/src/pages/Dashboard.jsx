@@ -1,189 +1,317 @@
-import React from 'react';
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { TrendingUp, TrendingDown, Wallet, Briefcase, BarChart3 } from 'lucide-react';
-import { motion } from 'framer-motion';
-import { useAuth } from '../context/AuthContext';
-import { usePortfolio } from '../context/PortfolioContext';
-import { SkeletonCard, SkeletonChart } from '../components/LoadingSkeleton';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import {
+    Database, CheckCircle2, TrendingUp, TrendingDown, MinusCircle,
+    RefreshCw, Sparkles, ArrowRight, BarChart3, Bookmark
+} from 'lucide-react';
+import {
+    ResponsiveContainer, PieChart, Pie, Cell, Tooltip,
+    BarChart, Bar, XAxis, YAxis, CartesianGrid
+} from 'recharts';
+import api, { formatINR, formatNum, formatPct, formatTimestamp } from '../api';
+import { SignalBadge, StatCard } from '../components/SignalBadge';
+import { useWatchlist } from '../context/WatchlistContext';
 
 const Dashboard = () => {
-    const { user } = useAuth();
-    const { portfolio, stats, loading } = usePortfolio();
-    const [pnlFlash, setPnlFlash] = React.useState(null);
-    const prevProfitRef = React.useRef(0);
+    const [overview, setOverview] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [syncing, setSyncing] = useState(false);
+    const [banner, setBanner] = useState('');
+    const { watchlists } = useWatchlist();
 
-    React.useEffect(() => {
-        if (stats.profit !== prevProfitRef.current) {
-            setPnlFlash(stats.profit > prevProfitRef.current ? 'up' : 'down');
-            prevProfitRef.current = stats.profit;
-            const timer = setTimeout(() => setPnlFlash(null), 1000);
-            return () => clearTimeout(timer);
+    const loadOverview = async () => {
+        try {
+            const res = await api.get('/dashboard/overview');
+            setOverview(res.data);
+        } catch (err) {
+            console.error('Overview load failed:', err);
+        } finally {
+            setLoading(false);
         }
-    }, [stats.profit]);
-
-    const isMarketOpen = () => {
-        const now = new Date();
-        const hours = now.getHours();
-        const minutes = now.getMinutes();
-        const day = now.getDay();
-        const time = hours * 60 + minutes;
-        return day >= 1 && day <= 5 && time >= 555 && time <= 930;
     };
 
-    const StatCard = ({ title, value, subValue, icon: Icon, colorClass, subColorClass, delay = 0, className = '' }) => (
-        <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: delay * 0.1, duration: 0.4 }}
-            className={`glass-card p-6 flex items-start justify-between group hover:scale-[1.02] transition-transform duration-300 ${className}`}
-        >
-            <div>
-                <p className="text-xs font-medium text-foreground/40 mb-1 uppercase tracking-wider">{title}</p>
-                <h3 className="text-2xl font-black">{value}</h3>
-                {subValue && <p className={`text-sm mt-1 font-bold ${subColorClass || colorClass}`}>{subValue}</p>}
-            </div>
-            <div className={`p-3 rounded-xl ${colorClass?.includes('green') || colorClass?.includes('emerald') ? 'bg-emerald-500/10' : colorClass?.includes('red') ? 'bg-red-500/10' : colorClass?.includes('purple') ? 'bg-purple-500/10' : 'bg-primary/10'}`}>
-                <Icon className={colorClass || 'text-primary'} size={22} />
-            </div>
-        </motion.div>
-    );
+    useEffect(() => {
+        loadOverview();
+    }, []);
 
-    if (loading) {
-        return (
-            <div className="max-w-7xl mx-auto space-y-8">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                    {[1, 2, 3].map(i => <SkeletonCard key={i} />)}
-                </div>
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                    <div className="lg:col-span-2"><SkeletonChart /></div>
-                    <SkeletonCard />
-                </div>
-            </div>
-        );
-    }
+    const handleSyncUniverse = async () => {
+        setSyncing(true);
+        setBanner('Syncing NSE equity universe and seeding live fundamentals...');
+        try {
+            const u = await api.post('/stocks/universe/sync');
+            const s = await api.post('/stocks/seed-popular?limit=15');
+            setBanner(`Synced ${u.data.synced} NSE equities (${u.data.source}) and fetched live data for ${s.data.synced_count} liquid stocks.`);
+            await loadOverview();
+        } catch (err) {
+            setBanner(err.response?.data?.detail || 'Sync failed. Check network connection.');
+        } finally {
+            setSyncing(false);
+        }
+    };
 
-    // Chart data from portfolio
-    const INITIAL_CAPITAL = 1000000;
-    const performanceData = [
-        { date: 'Start', val: INITIAL_CAPITAL },
-        { date: 'Invested', val: INITIAL_CAPITAL - (stats.totalInvested || 0) + (stats.currentValue || 0) * 0.7 },
-        { date: 'Mid', val: INITIAL_CAPITAL - (stats.totalInvested || 0) + (stats.currentValue || 0) * 0.85 },
-        { date: 'Recent', val: INITIAL_CAPITAL - (stats.totalInvested || 0) + (stats.currentValue || 0) * 0.95 },
-        { date: 'Now', val: stats.totalValue || INITIAL_CAPITAL }
-    ];
+    const m = overview?.metrics || {};
+    const watchlistItems = watchlists?.[0]?.WatchlistItems || [];
 
     return (
-        <div className="max-w-7xl mx-auto space-y-8">
-            <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-6 animate-fade-in">
+            {/* Header */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-3xl font-black">Dashboard</h1>
-                    <p className="text-foreground/40">Welcome back, <span className="text-foreground font-medium">{user.name}</span></p>
+                    <h1 className="text-2xl md:text-3xl font-black tracking-tight">
+                        Decision-Support Overview
+                    </h1>
+                    <p className="text-sm text-foreground/55 mt-1">
+                        AI-Powered Stock Discovery, Rule-Based Strategy Evaluation, Signal Generation &amp; Backtesting
+                    </p>
                 </div>
-                <div className={`flex items-center gap-2 glass-card px-4 py-2 rounded-xl ${isMarketOpen() ? 'border-emerald-500/20' : 'border-red-500/20'}`}>
-                    <div className={`w-2 h-2 rounded-full ${isMarketOpen() ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'}`} />
-                    <span className={`text-sm font-medium ${isMarketOpen() ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {isMarketOpen() ? 'Market Open' : 'Market Closed'}
-                    </span>
+                <div className="flex items-center gap-3 flex-wrap">
+                    <button
+                        onClick={handleSyncUniverse}
+                        disabled={syncing}
+                        className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-white font-semibold text-sm hover:bg-primary-dark disabled:opacity-60 shadow-lg shadow-primary/20"
+                    >
+                        <RefreshCw size={16} className={syncing ? 'animate-spin' : ''} />
+                        <span>{syncing ? 'Syncing NSE...' : 'Sync NSE Universe'}</span>
+                    </button>
+                    <Link
+                        to="/signals"
+                        className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-card hover:bg-foreground/5 font-semibold text-sm"
+                    >
+                        <span>View All Signals</span>
+                        <ArrowRight size={15} />
+                    </Link>
                 </div>
-            </header>
+            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {banner && (
+                <div className="px-4 py-3 rounded-xl bg-primary/10 border border-primary/20 text-sm text-primary font-medium">
+                    {banner}
+                </div>
+            )}
+
+            {/* KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
                 <StatCard
-                    title="Total Portfolio Value"
-                    value={`₹${(stats.totalValue || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}
-                    subValue={stats.profit >= 0
-                        ? `+₹${stats.profit?.toLocaleString('en-IN', { maximumFractionDigits: 2 })} (${stats.profitPercent?.toFixed(2)}%)`
-                        : `₹${stats.profit?.toLocaleString('en-IN', { maximumFractionDigits: 2 })} (${stats.profitPercent?.toFixed(2)}%)`}
-                    icon={BarChart3}
-                    colorClass={stats.profit >= 0 ? 'text-emerald-400' : 'text-red-400'}
-                    delay={0}
-                    className={pnlFlash === 'up' ? 'price-flash-up' : pnlFlash === 'down' ? 'price-flash-down' : ''}
+                    title="Stocks Covered"
+                    value={m.total_stocks_covered?.toLocaleString('en-IN') ?? '0'}
+                    subtitle={`${m.stocks_with_fundamentals ?? 0} with live fundamentals`}
+                    icon={Database}
+                    accent="primary"
                 />
                 <StatCard
-                    title="Cash Balance"
-                    value={`₹${(user.balance || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}
-                    icon={Wallet}
-                    colorClass="text-primary"
-                    delay={1}
+                    title="Evaluated"
+                    value={m.stocks_evaluated ?? '0'}
+                    subtitle={`${m.total_evaluations ?? 0} rule runs logged`}
+                    icon={CheckCircle2}
+                    accent="indigo"
                 />
                 <StatCard
-                    title="Total Positions"
-                    value={portfolio.length}
-                    subValue={portfolio.length > 0 ? `${stats.dayChange >= 0 ? '+' : ''}₹${stats.dayChange?.toFixed(2)} today` : undefined}
-                    icon={Briefcase}
-                    colorClass="text-purple-400"
-                    subColorClass={stats.dayChange >= 0 ? 'text-emerald-400' : 'text-red-400'}
-                    delay={2}
+                    title="BUY Signals"
+                    value={m.buy_signals ?? '0'}
+                    subtitle="Rule + strategy consensus"
+                    icon={TrendingUp}
+                    accent="emerald"
+                />
+                <StatCard
+                    title="SELL Signals"
+                    value={m.sell_signals ?? '0'}
+                    subtitle="Exit / bearish conditions"
+                    icon={TrendingDown}
+                    accent="red"
+                />
+                <StatCard
+                    title="HOLD Signals"
+                    value={m.hold_signals ?? '0'}
+                    subtitle={`${m.insufficient_data_signals ?? 0} insufficient data`}
+                    icon={MinusCircle}
+                    accent="amber"
                 />
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                <motion.div
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.3 }}
-                    className="lg:col-span-2 glass-card p-6"
-                >
-                    <h3 className="text-lg font-bold mb-6">Performance</h3>
-                    <div className="h-[300px]">
-                        <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={performanceData}>
-                                <defs>
-                                    <linearGradient id="colorVal" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                                    </linearGradient>
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#88888815" />
-                                <XAxis dataKey="date" stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
-                                <YAxis stroke="#888888" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(val) => `₹${(val / 1000).toFixed(0)}k`} />
-                                <Tooltip
-                                    contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', color: '#fff', fontSize: '12px' }}
-                                    formatter={(val) => [`₹${val.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`, 'Value']}
-                                />
-                                <Area type="monotone" dataKey="val" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorVal)" />
-                            </AreaChart>
-                        </ResponsiveContainer>
-                    </div>
-                </motion.div>
-
-                <motion.div
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.4 }}
-                    className="glass-card p-6"
-                >
-                    <div className="flex items-center justify-between mb-6">
-                        <h3 className="text-lg font-bold">Top Positions</h3>
-                        <Link to="/positions" className="text-xs text-primary hover:text-primary/80 transition-colors">View all →</Link>
-                    </div>
-                    <div className="space-y-3">
-                        {portfolio.length === 0 ? (
-                            <p className="text-center text-foreground/30 py-8">No active positions</p>
+            {/* Charts Row */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div className="glass-card p-5">
+                    <h2 className="font-bold text-sm uppercase tracking-wider text-foreground/60 mb-4">Signal Distribution</h2>
+                    <div className="h-56">
+                        {(overview?.signal_distribution || []).some(d => d.value > 0) ? (
+                            <ResponsiveContainer width="100%" height="100%">
+                                <PieChart>
+                                    <Pie
+                                        data={overview.signal_distribution.filter(d => d.value > 0)}
+                                        dataKey="value"
+                                        nameKey="name"
+                                        cx="50%"
+                                        cy="50%"
+                                        innerRadius={48}
+                                        outerRadius={80}
+                                        paddingAngle={3}
+                                    >
+                                        {overview.signal_distribution.filter(d => d.value > 0).map((entry, idx) => (
+                                            <Cell key={idx} fill={entry.color} />
+                                        ))}
+                                    </Pie>
+                                    <Tooltip />
+                                </PieChart>
+                            </ResponsiveContainer>
                         ) : (
-                            portfolio.slice(0, 5).map((item) => (
-                                <div key={item.stockSymbol} className="flex items-center justify-between p-3 rounded-xl hover:bg-background/40 transition-all">
-                                    <div className="flex items-center gap-3">
-                                        <div className={`p-2 rounded-lg ${item.profit >= 0 ? 'bg-emerald-500/10' : 'bg-red-500/10'}`}>
-                                            {item.profit >= 0 ? <TrendingUp size={16} className="text-emerald-400" /> : <TrendingDown size={16} className="text-red-400" />}
-                                        </div>
-                                        <div>
-                                            <p className="font-bold text-sm">{item.stockSymbol.replace('.NS', '')}</p>
-                                            <p className="text-[10px] text-foreground/40">{item.quantity} Shares</p>
-                                        </div>
-                                    </div>
-                                    <div className="text-right">
-                                        <p className="font-bold text-sm">₹{item.value?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>
-                                        <p className={`text-[10px] font-bold ${item.profit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                                            {item.profit >= 0 ? '+' : ''}₹{item.profit?.toFixed(2)}
-                                        </p>
-                                    </div>
-                                </div>
-                            ))
+                            <div className="h-full flex items-center justify-center text-sm text-foreground/45 text-center px-4">
+                                No evaluated signals yet. Open a stock or run a batch scan from BUY / SELL / HOLD Signals.
+                            </div>
                         )}
                     </div>
-                </motion.div>
+                    <div className="grid grid-cols-2 gap-2 mt-2">
+                        {(overview?.signal_distribution || []).map(item => (
+                            <div key={item.name} className="flex items-center justify-between text-xs px-2 py-1 rounded-lg bg-foreground/5">
+                                <span className="flex items-center gap-1.5">
+                                    <span className="w-2.5 h-2.5 rounded-full" style={{ background: item.color }} />
+                                    {item.name}
+                                </span>
+                                <span className="font-bold">{item.value}</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+
+                <div className="glass-card p-5 lg:col-span-2">
+                    <div className="flex items-center justify-between mb-4">
+                        <h2 className="font-bold text-sm uppercase tracking-wider text-foreground/60 flex items-center gap-2">
+                            <BarChart3 size={16} className="text-primary" /> Top Backtested Strategies (Avg Return %)
+                        </h2>
+                        <Link to="/backtesting" className="text-xs font-semibold text-primary hover:underline">Run Backtest →</Link>
+                    </div>
+                    <div className="h-64">
+                        {(overview?.top_strategies || []).length > 0 ? (
+                            <ResponsiveContainer width="100%" height="100%">
+                                <BarChart data={overview.top_strategies} margin={{ top: 5, right: 16, left: 0, bottom: 20 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                                    <XAxis dataKey="strategy_name" tick={{ fontSize: 11 }} interval={0} angle={-12} textAnchor="end" />
+                                    <YAxis tick={{ fontSize: 11 }} unit="%" />
+                                    <Tooltip />
+                                    <Bar dataKey="avg_return_pct" name="Avg Return %" fill="#3b82f6" radius={[6, 6, 0, 0]} />
+                                </BarChart>
+                            </ResponsiveContainer>
+                        ) : (
+                            <div className="h-full flex items-center justify-center text-sm text-foreground/45 text-center px-6">
+                                No backtest records stored yet. Run a historical backtest to benchmark strategies against NIFTY 50.
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            {/* Recently Updated Stocks + Watchlist */}
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <div className="glass-card p-5 xl:col-span-2 overflow-hidden">
+                    <div className="flex items-center justify-between mb-4">
+                        <h2 className="font-bold text-sm uppercase tracking-wider text-foreground/60">Recently Updated NSE Stocks</h2>
+                        <Link to="/stocks" className="text-xs font-semibold text-primary hover:underline">Browse All NSE →</Link>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                            <thead>
+                                <tr className="text-left text-[11px] uppercase tracking-wider text-foreground/45 border-b border-border/40">
+                                    <th className="py-2.5 pr-3">Symbol</th>
+                                    <th className="py-2.5 px-2">Price</th>
+                                    <th className="py-2.5 px-2">1D</th>
+                                    <th className="py-2.5 px-2">P/E</th>
+                                    <th className="py-2.5 px-2">ROE</th>
+                                    <th className="py-2.5 px-2">RSI(14)</th>
+                                    <th className="py-2.5 px-2">Signal</th>
+                                    <th className="py-2.5 pl-2 text-right">Source / Updated</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(overview?.recently_updated || []).length === 0 ? (
+                                    <tr>
+                                        <td colSpan={8} className="py-8 text-center text-foreground/45">
+                                            {loading ? 'Loading dashboard...' : 'Click "Sync NSE Universe" above to populate real live NSE data.'}
+                                        </td>
+                                    </tr>
+                                ) : overview.recently_updated.map(row => (
+                                    <tr key={row.symbol} className="border-b border-border/20 hover:bg-foreground/5">
+                                        <td className="py-3 pr-3">
+                                            <Link to={`/stocks/${row.symbol}`} className="font-bold text-primary hover:underline">
+                                                {row.symbol}
+                                            </Link>
+                                            <p className="text-[11px] text-foreground/45 truncate max-w-[160px]">{row.company_name}</p>
+                                        </td>
+                                        <td className="py-3 px-2 font-semibold">{formatINR(row.current_price)}</td>
+                                        <td className={`py-3 px-2 font-semibold ${(row.return_1d || 0) >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
+                                            {formatPct(row.return_1d)}
+                                        </td>
+                                        <td className="py-3 px-2">{formatNum(row.pe_ratio, 1)}</td>
+                                        <td className="py-3 px-2">{formatNum(row.roe, 1, '%')}</td>
+                                        <td className="py-3 px-2">{formatNum(row.rsi_14, 1)}</td>
+                                        <td className="py-3 px-2">{row.latest_signal ? <SignalBadge value={row.latest_signal} /> : '—'}</td>
+                                        <td className="py-3 pl-2 text-right text-[11px] text-foreground/45">
+                                            <div>{row.data_source}</div>
+                                            <div>{formatTimestamp(row.fetched_at)}</div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {/* Watchlist & Recent AI Explanations */}
+                <div className="space-y-6">
+                    <div className="glass-card p-5">
+                        <div className="flex items-center justify-between mb-3">
+                            <h2 className="font-bold text-sm uppercase tracking-wider text-foreground/60 flex items-center gap-2">
+                                <Bookmark size={15} className="text-primary" /> Watchlist
+                            </h2>
+                            <Link to="/discovery" className="text-xs font-semibold text-primary hover:underline">Discover →</Link>
+                        </div>
+                        {watchlistItems.length === 0 ? (
+                            <p className="text-xs text-foreground/45 py-4">Add NSE stocks from Stock Details to track them here.</p>
+                        ) : (
+                            <div className="space-y-2">
+                                {watchlistItems.slice(0, 6).map(item => {
+                                    const cleanSym = item.stockSymbol.replace('.NS', '');
+                                    return (
+                                        <Link
+                                            key={item.id}
+                                            to={`/stocks/${cleanSym}`}
+                                            className="flex items-center justify-between px-3 py-2 rounded-xl bg-foreground/5 hover:bg-primary/10 transition-all"
+                                        >
+                                            <span className="font-bold text-xs">{cleanSym}</span>
+                                            <span className="text-[11px] text-foreground/45 truncate max-w-[140px]">{item.companyName}</span>
+                                        </Link>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="glass-card p-5">
+                        <div className="flex items-center justify-between mb-3">
+                            <h2 className="font-bold text-sm uppercase tracking-wider text-foreground/60 flex items-center gap-2">
+                                <Sparkles size={15} className="text-primary" /> Recent AI Explanations
+                            </h2>
+                            <Link to="/explanations" className="text-xs font-semibold text-primary hover:underline">View All →</Link>
+                        </div>
+                        {(overview?.recent_explanations || []).length === 0 ? (
+                            <p className="text-xs text-foreground/45 py-4">No explanations recorded yet.</p>
+                        ) : (
+                            <div className="space-y-3">
+                                {overview.recent_explanations.slice(0, 3).map(exp => (
+                                    <div key={exp.id} className="p-3 rounded-xl bg-foreground/5 space-y-1.5">
+                                        <div className="flex items-center justify-between">
+                                            <Link to={`/stocks/${exp.symbol}`} className="font-bold text-xs text-primary hover:underline">{exp.symbol}</Link>
+                                            <SignalBadge value={exp.decision} />
+                                        </div>
+                                        <p className="text-[11px] text-foreground/65 line-clamp-3">{exp.explanation_text}</p>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            <div className="text-[11px] text-foreground/40 px-1">
+                Disclaimer: This platform provides analytical decision-support based on configured rules, historical backtests, and supporting ML estimates. It does not guarantee stock price movements or investment returns.
             </div>
         </div>
     );

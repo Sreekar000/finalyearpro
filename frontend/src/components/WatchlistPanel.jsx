@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useWatchlist } from '../context/WatchlistContext';
 import { LineChart, Line, ResponsiveContainer } from 'recharts';
 
-const WatchlistPanel = ({ onSelect }) => {
+const WatchlistPanel = ({ onSelect, activeSymbol }) => {
     const {
         watchlists, activeWatchlistId, setActiveWatchlistId,
         watchlistPrices, createWatchlist, renameWatchlist,
@@ -198,7 +198,7 @@ const WatchlistPanel = ({ onSelect }) => {
                             <motion.div
                                 key={item.id}
                                 layout
-                                className={`group flex items-center gap-2 p-2.5 rounded-lg hover:bg-background/40 transition-all cursor-pointer ${flash === 'up' ? 'price-flash-up' : flash === 'down' ? 'price-flash-down' : ''}`}
+                                className={`group flex items-center gap-2 p-2.5 rounded-lg hover:bg-background/40 transition-all cursor-pointer ${activeSymbol === item.stockSymbol ? 'bg-primary/10 ring-1 ring-primary/20' : ''} ${flash === 'up' ? 'price-flash-up' : flash === 'down' ? 'price-flash-down' : ''}`}
                                 onClick={() => onSelect && onSelect(item.stockSymbol)}
                             >
                                 <div className="flex-1 min-w-0">

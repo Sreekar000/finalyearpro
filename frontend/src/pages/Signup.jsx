@@ -18,7 +18,7 @@ const Signup = () => {
             login(res.data.token, res.data.user);
             navigate('/');
         } catch (err) {
-            setError(err.response?.data?.message || 'Signup failed');
+            setError(err.response?.data?.detail || err.response?.data?.message || 'Signup failed');
         }
     };
 
@@ -30,7 +30,7 @@ const Signup = () => {
                         <TrendingUp size={40} className="text-primary" />
                     </div>
                     <h2 className="text-2xl font-bold">Create Account</h2>
-                    <p className="text-foreground/60">Start trading with $100,000</p>
+                    <p className="text-foreground/60 text-xs text-center mt-1">NSE Strategy Analysis &amp; Decision-Support</p>
                 </div>
 
                 {error && <div className="bg-red-500/10 text-red-500 p-3 rounded-lg mb-6 text-sm">{error}</div>}

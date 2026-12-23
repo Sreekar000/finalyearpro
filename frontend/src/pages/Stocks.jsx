@@ -1,578 +1,181 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import axios from 'axios';
-import { Search, TrendingUp, TrendingDown, Activity, X, ArrowUp, ArrowDown, Star, BarChart3 } from 'lucide-react';
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, Bar, ComposedChart } from 'recharts';
-import { motion, AnimatePresence } from 'framer-motion';
-import { useTrade } from '../context/TradeContext';
-import { useAuth } from '../context/AuthContext';
-import { useWatchlist } from '../context/WatchlistContext';
-import { useMarketData } from '../context/MarketDataContext';
-import { SkeletonCard } from '../components/LoadingSkeleton';
-import WatchlistPanel from '../components/WatchlistPanel';
-import API_BASE_URL from '../config';
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Database, Search, RefreshCw, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
+import api, { formatINR, formatMarketCap, formatNum, formatPct, formatTimestamp } from '../api';
+import SignalBadge from '../components/SignalBadge';
 
 const Stocks = () => {
-    const { user, setUser } = useAuth();
-    const { executeTrade } = useTrade();
-    const { watchlists, addToWatchlist } = useWatchlist();
-    const { prices, subscribe, unsubscribe } = useMarketData();
-    const [search, setSearch] = useState('');
-    const [suggestions, setSuggestions] = useState([]);
-    const [showSuggestions, setShowSuggestions] = useState(false);
-    const [highlightIndex, setHighlightIndex] = useState(-1);
-    const [selectedStock, setSelectedStock] = useState(null);
-    const [localQuote, setLocalQuote] = useState(null); // Used for initial fetch and search results
-    const [quantity, setQuantity] = useState(1);
-    const [message, setMessage] = useState({ text: '', type: '' });
-    const [quoteLoading, setQuoteLoading] = useState(false);
-    const [searchLoading, setSearchLoading] = useState(false);
-    const [watchlistModal, setWatchlistModal] = useState(null); // { symbol, description }
-    const [showChart, setShowChart] = useState(false);
-    const [chartData, setChartData] = useState([]);
-    const [chartRange, setChartRange] = useState('1m');
-    const [chartType, setChartType] = useState('line'); // 'line' or 'candle'
-    const [chartLoading, setChartLoading] = useState(false);
+    const [data, setData] = useState({ items: [], total: 0, page: 1, total_pages: 1 });
+    const [sectors, setSectors] = useState([]);
+    const [q, setQ] = useState('');
+    const [sector, setSector] = useState('');
+    const [minPrice, setMinPrice] = useState('');
+    const [maxPe, setMaxPe] = useState('');
+    const [onlyData, setOnlyData] = useState(false);
+    const [sortBy, setSortBy] = useState('symbol');
+    const [sortDir, setSortDir] = useState('asc');
+    const [page, setPage] = useState(1);
+    const [loading, setLoading] = useState(true);
+    const [syncing, setSyncing] = useState(false);
 
-    const searchRef = useRef(null);
-    const suggestionsRef = useRef(null);
-    const debounceRef = useRef(null);
-
-    // Subscription management for selected stock and suggestions
-    useEffect(() => {
-        if (!selectedStock) return;
-        subscribe(selectedStock, 'stock-detail');
-        return () => unsubscribe(selectedStock, 'stock-detail');
-    }, [selectedStock, subscribe, unsubscribe]);
-
-    useEffect(() => {
-        if (!suggestions.length) return;
-        const symbols = suggestions.map(s => s.symbol);
-        symbols.forEach(sym => subscribe(sym, 'search-suggestions'));
-        return () => symbols.forEach(sym => unsubscribe(sym, 'search-suggestions'));
-    }, [suggestions, subscribe, unsubscribe]);
-
-    // Derived quote from MarketDataContext (shared) falling back to localQuote (initial)
-    const quote = prices[selectedStock] || localQuote;
-
-    useEffect(() => {
-        const handleClickOutside = (e) => {
-            if (searchRef.current && !searchRef.current.contains(e.target)) {
-                setShowSuggestions(false);
-            }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
-
-    const debouncedSearch = useCallback((query) => {
-        if (debounceRef.current) clearTimeout(debounceRef.current);
-        if (!query || query.length < 1) {
-            setSuggestions([]); setShowSuggestions(false); setSearchLoading(false);
-            return;
-        }
-        setSearchLoading(true);
-        debounceRef.current = setTimeout(async () => {
-            try {
-                const res = await axios.get(`${API_BASE_URL}/stocks/search?q=${query}`);
-                setSuggestions(res.data.result || []);
-                setShowSuggestions(true);
-                setHighlightIndex(-1);
-            } catch (err) { console.error('Search error:', err); }
-            finally { setSearchLoading(false); }
-        }, 300);
-    }, []);
-
-    const handleInputChange = (e) => { const val = e.target.value; setSearch(val); debouncedSearch(val); };
-
-    const handleKeyDown = (e) => {
-        if (!showSuggestions || suggestions.length === 0) return;
-        if (e.key === 'ArrowDown') { e.preventDefault(); setHighlightIndex(prev => Math.min(prev + 1, suggestions.length - 1)); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); setHighlightIndex(prev => Math.max(prev - 1, 0)); }
-        else if (e.key === 'Enter') { e.preventDefault(); if (highlightIndex >= 0) selectStock(suggestions[highlightIndex].symbol); }
-        else if (e.key === 'Escape') { setShowSuggestions(false); }
-    };
-
-    useEffect(() => {
-        if (highlightIndex >= 0 && suggestionsRef.current) {
-            const items = suggestionsRef.current.children;
-            if (items[highlightIndex]) items[highlightIndex].scrollIntoView({ block: 'nearest' });
-        }
-    }, [highlightIndex]);
-
-    const selectStock = async (symbol) => {
-        setSearch(symbol); setShowSuggestions(false); setQuoteLoading(true);
+    const loadStocks = async (p = page) => {
+        setLoading(true);
         try {
-            const res = await axios.get(`${API_BASE_URL}/stocks/quote/${symbol}`);
-            setLocalQuote(res.data); setSelectedStock(symbol); setMessage({ text: '', type: '' });
-        } catch (err) { console.error(err); }
-        finally { setQuoteLoading(false); }
-    };
-
-    // Fetch chart data when stock or range changes
-    const fetchChart = useCallback(async (symbol, range) => {
-        if (!symbol) return;
-        setChartLoading(true);
-        try {
-            const res = await axios.get(`${API_BASE_URL}/stocks/chart/${symbol}?range=${range}`);
-            const chartData = (res.data.data || []).map(d => ({
-                ...d,
-                candleRange: [d.open || d.close, d.close]
-            }));
-            setChartData(chartData);
+            const params = { page: p, page_size: 25, sort_by: sortBy, sort_dir: sortDir, only_with_data: onlyData };
+            if (q.trim()) params.q = q.trim();
+            if (sector) params.sector = sector;
+            if (minPrice !== '') params.min_price = minPrice;
+            if (maxPe !== '') params.max_pe = maxPe;
+            const res = await api.get('/stocks/universe', { params });
+            setData(res.data);
         } catch (err) {
-            console.error('Chart fetch error:', err);
-            setChartData([]);
+            console.error(err);
         } finally {
-            setChartLoading(false);
+            setLoading(false);
         }
+    };
+
+    useEffect(() => {
+        api.get('/stocks/sectors').then(r => setSectors(r.data.sectors || [])).catch(() => {});
     }, []);
 
     useEffect(() => {
-        if (showChart && selectedStock) {
-            fetchChart(selectedStock, chartRange);
-        }
-    }, [showChart, selectedStock, chartRange, fetchChart]);
+        const timer = setTimeout(() => loadStocks(page), 200);
+        return () => clearTimeout(timer);
+    }, [q, sector, minPrice, maxPe, onlyData, sortBy, sortDir, page]);
 
-    // Custom Candlestick shape for Recharts
-    const Candlestick = (props) => {
-        const { x, y, width, height, payload } = props;
-        const { low, high, open, close } = payload;
-        if (low === undefined || high === undefined) return null;
-
-        const isUp = close >= open;
-        const color = isUp ? '#10b981' : '#ef4444';
-
-        // Recharts Bar with dataKey="candleRange" already calculates y and height
-        // to cover the [open, close] range. We can use this to derive the pixel scale.
-        const bodyHeight = Math.max(Math.abs(height), 1);
-        const priceRange = Math.abs(open - close) || 0.01;
-        const pixelPerUnit = bodyHeight / priceRange;
-
-        const wickHighY = y - (high - Math.max(open, close)) * pixelPerUnit;
-        const wickLowY = y + bodyHeight + (Math.min(open, close) - low) * pixelPerUnit;
-
-        return (
-            <g>
-                <line x1={x + width / 2} y1={wickHighY} x2={x + width / 2} y2={wickLowY} stroke={color} strokeWidth={1.5} />
-                <rect x={x} y={y} width={width} height={bodyHeight} fill={color} rx={1} />
-            </g>
-        );
-    };
-
-    const handleTrade = async (type) => {
-        const result = await executeTrade(type, selectedStock, quantity);
-        if (result.success) {
-            setMessage({ text: result.message, type: 'success' });
-            setUser({ ...user, balance: result.balance });
-            // MarketData polling handles the price/balance sync
+    const toggleSort = (field) => {
+        if (sortBy === field) {
+            setSortDir(d => d === 'asc' ? 'desc' : 'asc');
         } else {
-            setMessage({ text: result.message, type: 'error' });
+            setSortBy(field);
+            setSortDir(field === 'symbol' ? 'asc' : 'desc');
         }
+        setPage(1);
     };
 
-    const handleAddToWatchlist = async (watchlistId) => {
-        if (!watchlistModal) return;
-        const result = await addToWatchlist(watchlistId, watchlistModal.symbol, watchlistModal.description);
-        setWatchlistModal(null);
-        if (!result.success) {
-            setMessage({ text: result.message, type: 'error' });
-            setTimeout(() => setMessage({ text: '', type: '' }), 2000);
+    const handleSync = async () => {
+        setSyncing(true);
+        try {
+            await api.post('/stocks/universe/sync');
+            await loadStocks(1);
+            setPage(1);
+        } finally {
+            setSyncing(false);
         }
-    };
-
-    const highlightMatch = (text, query) => {
-        if (!query) return text;
-        const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-        const parts = text.split(regex);
-        return parts.map((part, i) =>
-            regex.test(part) ? <mark key={i} className="bg-primary/30 text-primary font-bold rounded px-0.5">{part}</mark> : part
-        );
     };
 
     return (
-        <div className="max-w-7xl mx-auto space-y-8">
-            <header>
-                <h1 className="text-3xl font-black">Trade Stocks</h1>
-                <p className="text-foreground/50">Search, trade, and track your favorite stocks</p>
-            </header>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-                {/* Left: Search + Watchlist */}
-                <div className="lg:col-span-4 space-y-6">
-                    <div ref={searchRef} className="relative">
-                        <div className="relative">
-                            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-foreground/30" size={20} />
-                            <input
-                                type="text"
-                                className="w-full pl-11 pr-10 py-3.5 glass-card bg-card border-0 rounded-xl focus:ring-2 focus:ring-primary outline-none text-sm font-medium"
-                                placeholder="Search stocks (e.g. RELIANCE, TCS)"
-                                value={search}
-                                onChange={handleInputChange}
-                                onKeyDown={handleKeyDown}
-                                onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
-                                id="stock-search-input"
-                            />
-                            {searchLoading && (
-                                <div className="absolute right-3.5 top-1/2 -translate-y-1/2">
-                                    <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-                                </div>
-                            )}
-                            {search && !searchLoading && (
-                                <button onClick={() => { setSearch(''); setSuggestions([]); setShowSuggestions(false); }}
-                                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-foreground/30 hover:text-foreground/60"><X size={16} /></button>
-                            )}
-                        </div>
-
-                        {/* Autocomplete Dropdown with Star */}
-                        <AnimatePresence>
-                            {showSuggestions && suggestions.length > 0 && (
-                                <motion.div
-                                    initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-                                    transition={{ duration: 0.15 }}
-                                    className="absolute z-50 w-full mt-1.5 glass-card rounded-xl overflow-hidden shadow-2xl shadow-black/20 max-h-[380px] overflow-y-auto"
-                                    ref={suggestionsRef} id="stock-suggestions-dropdown"
-                                >
-                                    <div className="p-2 text-[10px] text-foreground/30 uppercase tracking-wider font-bold border-b border-border/20 px-3">
-                                        {suggestions.length} result{suggestions.length !== 1 ? 's' : ''}
-                                    </div>
-                                    {suggestions.map((s, index) => (
-                                        <div
-                                            key={s.symbol}
-                                            className={`flex items-center transition-all ${index === highlightIndex ? 'bg-primary/10 border-l-2 border-l-primary' : 'hover:bg-background/50 border-l-2 border-l-transparent'}`}
-                                        >
-                                            <button
-                                                onClick={() => selectStock(s.symbol)}
-                                                className="flex-1 p-3 text-left flex items-center justify-between"
-                                            >
-                                                <div className="flex-1 min-w-0">
-                                                    <p className="font-bold text-sm">{highlightMatch(s.symbol.replace('.NS', '').replace('.BO', ''), search)}</p>
-                                                    <p className="text-[11px] text-foreground/40 truncate">{highlightMatch(s.description, search)}</p>
-                                                </div>
-                                                <div className="text-right ml-3 flex-shrink-0">
-                                                    {(prices[s.symbol]?.c || s.price) ? (
-                                                        <>
-                                                            <p className={`text-sm font-bold ${(prices[s.symbol]?.priceDirection === 'up') ? 'text-emerald-400' : (prices[s.symbol]?.priceDirection === 'down') ? 'text-red-400' : ''}`}>
-                                                                ₹{(prices[s.symbol]?.c || s.price)?.toFixed(2)}
-                                                            </p>
-                                                            <p className={`text-[10px] font-bold ${(prices[s.symbol]?.dp || s.changePercent || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                                                                {(prices[s.symbol]?.dp || s.changePercent || 0) >= 0 ? '+' : ''}{(prices[s.symbol]?.dp || s.changePercent || 0).toFixed(2)}%
-                                                            </p>
-                                                        </>
-                                                    ) : (<TrendingUp size={14} className="text-foreground/20" />)}
-                                                </div>
-                                            </button>
-                                            {/* Star icon for watchlist */}
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); setWatchlistModal({ symbol: s.symbol, description: s.description }); }}
-                                                className="p-2 mr-1 text-foreground/20 hover:text-amber-400 transition-colors"
-                                                title="Add to watchlist"
-                                            >
-                                                <Star size={14} />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    <div className="p-2 border-t border-border/20 text-center">
-                                        <p className="text-[10px] text-foreground/20">↑↓ Navigate • Enter Select • ★ Watchlist</p>
-                                    </div>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-                    </div>
-
-                    {/* Watchlist Panel */}
-                    <div className="glass-card p-4">
-                        <WatchlistPanel onSelect={selectStock} />
-                    </div>
+        <div className="space-y-6 animate-fade-in">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                    <h1 className="text-2xl font-black flex items-center gap-2.5">
+                        <Database className="text-primary" /> All NSE Listed Stocks
+                    </h1>
+                    <p className="text-sm text-foreground/55 mt-1">
+                        {data.total.toLocaleString('en-IN')} equities synced dynamically from official NSE EQUITY_L.csv
+                    </p>
                 </div>
-
-                {/* Right: Quote Panel */}
-                <div className="lg:col-span-8">
-                    {quoteLoading ? (
-                        <div className="space-y-4"><SkeletonCard /><SkeletonCard /></div>
-                    ) : selectedStock && quote ? (
-                        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="glass-card p-8 space-y-8">
-                            <div className="flex items-start justify-between">
-                                <div>
-                                    <h2 className="text-4xl font-black">{selectedStock.replace('.NS', '').replace('.BO', '')}</h2>
-                                    <p className="text-foreground/40 text-sm">{selectedStock}</p>
-                                </div>
-                                <div className="text-right">
-                                    <p className="text-4xl font-black text-primary">₹{quote.c?.toFixed(2)}</p>
-                                    <p className={`font-bold flex items-center justify-end gap-1 ${quote.c >= quote.pc ? 'text-emerald-400' : 'text-red-400'}`}>
-                                        {quote.c >= quote.pc ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
-                                        {quote.c >= quote.pc ? '+' : ''}{(quote.c - quote.pc).toFixed(2)} ({((quote.c - quote.pc) / quote.pc * 100).toFixed(2)}%)
-                                    </p>
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                {[{ label: 'Open', value: quote.o }, { label: 'High', value: quote.h }, { label: 'Low', value: quote.l }, { label: 'Prev Close', value: quote.pc }].map(({ label, value }) => (
-                                    <div key={label} className="p-4 bg-background/50 rounded-xl">
-                                        <p className="text-xs text-foreground/40">{label}</p>
-                                        <p className="font-bold">₹{value?.toFixed(2)}</p>
-                                    </div>
-                                ))}
-                            </div>
-
-                            {/* Chart Toggle + Chart */}
-                            <div className="space-y-4">
-                                <button
-                                    onClick={() => setShowChart(!showChart)}
-                                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${showChart
-                                        ? 'bg-primary/10 text-primary ring-1 ring-primary/30'
-                                        : 'bg-background/50 text-foreground/60 hover:bg-background/80 hover:text-foreground'
-                                        }`}
-                                    id="chart-toggle-button"
-                                >
-                                    <BarChart3 size={16} />
-                                    {showChart ? 'Hide Chart' : 'Show Chart'}
-                                </button>
-
-                                <AnimatePresence>
-                                    {showChart && (
-                                        <motion.div
-                                            initial={{ opacity: 0, height: 0 }}
-                                            animate={{ opacity: 1, height: 'auto' }}
-                                            exit={{ opacity: 0, height: 0 }}
-                                            transition={{ duration: 0.3 }}
-                                            className="overflow-hidden"
-                                        >
-                                            <div className="bg-background/30 rounded-2xl border border-border/20 p-5 space-y-4">
-                                                {/* Time Range Tabs + Chart Type Toggle */}
-                                                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                                                    <div className="flex items-center gap-4">
-                                                        <p className="text-xs font-bold text-foreground/40 uppercase tracking-wider">Price Chart</p>
-                                                        <div className="flex gap-1 bg-background/50 rounded-lg p-1">
-                                                            {[
-                                                                { id: 'line', label: 'Line' },
-                                                                { id: 'candle', label: 'Candles' }
-                                                            ].map((t) => (
-                                                                <button
-                                                                    key={t.id}
-                                                                    onClick={() => setChartType(t.id)}
-                                                                    className={`px-3 py-1 text-[10px] font-bold rounded-md transition-all ${chartType === t.id
-                                                                        ? 'bg-primary/20 text-primary'
-                                                                        : 'text-foreground/40 hover:text-foreground/70'
-                                                                        }`}
-                                                                >
-                                                                    {t.label}
-                                                                </button>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex gap-1 bg-background/50 rounded-lg p-1">
-                                                        {['1d', '1w', '1m', '3m', '1y'].map((r) => (
-                                                            <button
-                                                                key={r}
-                                                                onClick={() => setChartRange(r)}
-                                                                className={`px-3 py-1.5 text-[11px] font-bold rounded-md transition-all ${chartRange === r
-                                                                    ? 'bg-primary text-white shadow-md shadow-primary/20'
-                                                                    : 'text-foreground/40 hover:text-foreground/70'
-                                                                    }`}
-                                                            >
-                                                                {r.toUpperCase()}
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-
-                                                {/* Chart Area */}
-                                                <div className="h-[320px] w-full mt-4">
-                                                    {chartLoading ? (
-                                                        <div className="h-full flex items-center justify-center">
-                                                            <div className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-                                                        </div>
-                                                    ) : chartData.length > 0 ? (
-                                                        <ResponsiveContainer width="100%" height="100%">
-                                                            <ComposedChart data={chartData} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
-                                                                <defs>
-                                                                    <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
-                                                                        <stop
-                                                                            offset="0%"
-                                                                            stopColor={chartData[chartData.length - 1]?.close >= chartData[0]?.close ? '#10b981' : '#ef4444'}
-                                                                            stopOpacity={0.2}
-                                                                        />
-                                                                        <stop
-                                                                            offset="100%"
-                                                                            stopColor={chartData[chartData.length - 1]?.close >= chartData[0]?.close ? '#10b981' : '#ef4444'}
-                                                                            stopOpacity={0}
-                                                                        />
-                                                                    </linearGradient>
-                                                                </defs>
-                                                                <XAxis
-                                                                    dataKey="date"
-                                                                    axisLine={false}
-                                                                    tickLine={false}
-                                                                    tick={{ fontSize: 10, fill: 'currentColor', opacity: 0.3 }}
-                                                                    interval={Math.max(0, Math.floor(chartData.length / 6))}
-                                                                />
-                                                                <YAxis
-                                                                    yAxisId="price"
-                                                                    domain={['auto', 'auto']}
-                                                                    axisLine={false}
-                                                                    tickLine={false}
-                                                                    tick={{ fontSize: 10, fill: 'currentColor', opacity: 0.3 }}
-                                                                    width={60}
-                                                                    tickFormatter={(v) => `₹${v.toLocaleString()}`}
-                                                                />
-                                                                <YAxis
-                                                                    yAxisId="volume"
-                                                                    orientation="right"
-                                                                    domain={[0, (dataMax) => dataMax * 4]}
-                                                                    hide
-                                                                />
-                                                                <Tooltip
-                                                                    content={({ active, payload, label }) => {
-                                                                        if (active && payload && payload.length) {
-                                                                            const d = payload[0].payload;
-                                                                            return (
-                                                                                <div className="glass-card p-3 shadow-2xl border border-border/50 text-[11px] space-y-1 min-w-[140px]">
-                                                                                    <p className="font-bold border-b border-border/20 pb-1 mb-1">{d.date}</p>
-                                                                                    <div className="flex justify-between gap-4">
-                                                                                        <span className="text-foreground/40">Close:</span>
-                                                                                        <span className="font-bold text-primary">₹{d.close.toLocaleString()}</span>
-                                                                                    </div>
-                                                                                    {d.open && (
-                                                                                        <div className="flex justify-between gap-4">
-                                                                                            <span className="text-foreground/40">Open:</span>
-                                                                                            <span className="font-medium">₹{d.open.toLocaleString()}</span>
-                                                                                        </div>
-                                                                                    )}
-                                                                                    {d.high && (
-                                                                                        <div className="flex justify-between gap-4 text-emerald-400/80">
-                                                                                            <span>High:</span>
-                                                                                            <span>₹{d.high.toLocaleString()}</span>
-                                                                                        </div>
-                                                                                    )}
-                                                                                    {d.low && (
-                                                                                        <div className="flex justify-between gap-4 text-red-400/80">
-                                                                                            <span>Low:</span>
-                                                                                            <span>₹{d.low.toLocaleString()}</span>
-                                                                                        </div>
-                                                                                    )}
-                                                                                    {d.volume > 0 && (
-                                                                                        <div className="flex justify-between gap-4 pt-1 border-t border-border/10">
-                                                                                            <span className="text-foreground/40">Vol:</span>
-                                                                                            <span>{d.volume.toLocaleString()}</span>
-                                                                                        </div>
-                                                                                    )}
-                                                                                </div>
-                                                                            );
-                                                                        }
-                                                                        return null;
-                                                                    }}
-                                                                />
-                                                                <Bar
-                                                                    yAxisId="volume"
-                                                                    dataKey="volume"
-                                                                    fill="currentColor"
-                                                                    opacity={0.1}
-                                                                    radius={[2, 2, 0, 0]}
-                                                                />
-                                                                {chartType === 'line' ? (
-                                                                    <Area
-                                                                        yAxisId="price"
-                                                                        type="monotone"
-                                                                        dataKey="close"
-                                                                        stroke={chartData[chartData.length - 1]?.close >= chartData[0]?.close ? '#10b981' : '#ef4444'}
-                                                                        strokeWidth={2}
-                                                                        fill="url(#chartGradient)"
-                                                                        animationDuration={800}
-                                                                    />
-                                                                ) : (
-                                                                    <Bar
-                                                                        yAxisId="price"
-                                                                        dataKey="candleRange"
-                                                                        shape={<Candlestick />}
-                                                                        animationDuration={800}
-                                                                    />
-                                                                )}
-                                                            </ComposedChart>
-                                                        </ResponsiveContainer>
-                                                    ) : (
-                                                        <div className="h-full flex items-center justify-center text-foreground/30 text-sm">
-                                                            No chart data available
-                                                        </div>
-                                                    )}
-                                                </div>
-
-                                                {/* Chart Stats */}
-                                                {chartData.length > 1 && (
-                                                    <div className="flex items-center justify-between text-[11px] text-foreground/40 pt-2 border-t border-border/10">
-                                                        <span>Range: ₹{Math.min(...chartData.map(d => d.low || d.close)).toFixed(2)} — ₹{Math.max(...chartData.map(d => d.high || d.close)).toFixed(2)}</span>
-                                                        <span className={`font-bold ${chartData[chartData.length - 1]?.close >= chartData[0]?.close ? 'text-emerald-400' : 'text-red-400'}`}>
-                                                            {((chartData[chartData.length - 1]?.close - chartData[0]?.close) / chartData[0]?.close * 100).toFixed(2)}% over period
-                                                        </span>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </motion.div>
-                                    )}
-                                </AnimatePresence>
-                            </div>
-
-                            <div className="bg-background/30 p-6 rounded-2xl border border-border/20 space-y-6">
-                                <div className="flex items-center justify-between">
-                                    <label className="font-bold">Order Quantity</label>
-                                    <input type="number" min="1" className="w-24 p-2.5 bg-card border border-border rounded-xl text-center font-bold outline-none focus:ring-2 focus:ring-primary"
-                                        value={quantity} onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value) || 1))} id="order-quantity-input" />
-                                </div>
-                                <div className="flex items-center justify-between py-3 border-t border-border/20">
-                                    <p className="text-foreground/50">Estimated Total</p>
-                                    <p className="text-xl font-black">₹{(quote.c * quantity).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</p>
-                                </div>
-                                <AnimatePresence>
-                                    {message.text && (
-                                        <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
-                                            className={`p-3 rounded-lg text-center font-medium text-sm ${message.type === 'success' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-red-500/10 text-red-400'}`}>
-                                            {message.text}
-                                        </motion.div>
-                                    )}
-                                </AnimatePresence>
-                                <div className="grid grid-cols-2 gap-4 pt-2">
-                                    <button onClick={() => handleTrade('BUY')} className="py-4 bg-emerald-500 text-white font-black rounded-xl hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-500/20 active:scale-[0.98]" id="buy-button">BUY</button>
-                                    <button onClick={() => handleTrade('SELL')} className="py-4 bg-red-500 text-white font-black rounded-xl hover:bg-red-600 transition-all shadow-lg shadow-red-500/20 active:scale-[0.98]" id="sell-button">SELL</button>
-                                </div>
-                            </div>
-                        </motion.div>
-                    ) : (
-                        <div className="h-[500px] flex flex-col items-center justify-center glass-card text-foreground/30 space-y-4">
-                            <Activity size={64} className="opacity-20 text-primary" />
-                            <p className="text-xl font-medium">Select a stock to see market data</p>
-                            <p className="text-sm text-foreground/20">Use the search bar to find stocks</p>
-                        </div>
-                    )}
-                </div>
+                <button
+                    onClick={handleSync}
+                    disabled={syncing}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold hover:bg-primary-dark disabled:opacity-60"
+                >
+                    <RefreshCw size={15} className={syncing ? 'animate-spin' : ''} />
+                    <span>{syncing ? 'Refreshing NSE List...' : 'Refresh NSE Master'}</span>
+                </button>
             </div>
 
-            {/* Watchlist Add Modal */}
-            <AnimatePresence>
-                {watchlistModal && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-                        onClick={() => setWatchlistModal(null)}>
-                        <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }}
-                            className="glass-card p-6 w-full max-w-sm space-y-4" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-between">
-                                <h3 className="font-black">Add to Watchlist</h3>
-                                <button onClick={() => setWatchlistModal(null)} className="text-foreground/40 hover:text-foreground"><X size={18} /></button>
-                            </div>
-                            <p className="text-sm text-foreground/50">Add <span className="font-bold text-foreground">{watchlistModal.symbol?.replace('.NS', '')}</span> to:</p>
+            <div className="glass-card p-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-center">
+                <div className="relative md:col-span-2">
+                    <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground/40" />
+                    <input
+                        type="text"
+                        placeholder="Search NSE symbol or company name..."
+                        className="w-full pl-9 pr-3 py-2 rounded-xl bg-background border border-border text-sm"
+                        value={q}
+                        onChange={e => { setQ(e.target.value); setPage(1); }}
+                    />
+                </div>
+                <select className="px-3 py-2 rounded-xl bg-background border border-border text-sm" value={sector} onChange={e => { setSector(e.target.value); setPage(1); }}>
+                    <option value="">All Sectors</option>
+                    {sectors.map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+                <input type="number" placeholder="Min Price (₹)" className="px-3 py-2 rounded-xl bg-background border border-border text-sm" value={minPrice} onChange={e => { setMinPrice(e.target.value); setPage(1); }} />
+                <input type="number" placeholder="Max P/E" className="px-3 py-2 rounded-xl bg-background border border-border text-sm" value={maxPe} onChange={e => { setMaxPe(e.target.value); setPage(1); }} />
+                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input type="checkbox" checked={onlyData} onChange={e => { setOnlyData(e.target.checked); setPage(1); }} />
+                    <span>With live data only</span>
+                </label>
+            </div>
 
-                            <div className="space-y-1 max-h-48 overflow-y-auto">
-                                {watchlists.map(wl => (
-                                    <button key={wl.id} onClick={() => handleAddToWatchlist(wl.id)}
-                                        className="w-full p-3 text-left rounded-xl hover:bg-primary/10 transition-colors flex items-center gap-2">
-                                        <Star size={14} className="text-amber-400" />
-                                        <span className="font-medium text-sm">{wl.name}</span>
-                                        <span className="text-[10px] text-foreground/30 ml-auto">{wl.WatchlistItems?.length || 0} stocks</span>
-                                    </button>
-                                ))}
-                            </div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+            <div className="glass-card overflow-x-auto">
+                <table className="w-full text-sm">
+                    <thead>
+                        <tr className="text-left text-[11px] uppercase tracking-wider text-foreground/45 border-b border-border/40">
+                            {[
+                                ['symbol', 'Symbol / Company'],
+                                ['current_price', 'Price'],
+                                ['return_1d', '1D %'],
+                                ['return_1m', '1M %'],
+                                ['market_cap', 'Market Cap'],
+                                ['pe_ratio', 'P/E'],
+                                ['roe', 'ROE'],
+                                ['rsi_14', 'RSI'],
+                            ].map(([field, label]) => (
+                                <th key={field} className="py-3 px-3 cursor-pointer hover:text-foreground select-none" onClick={() => toggleSort(field)}>
+                                    <span className="inline-flex items-center gap-1">{label} <ArrowUpDown size={11} /></span>
+                                </th>
+                            ))}
+                            <th className="py-3 px-3">Signal</th>
+                            <th className="py-3 px-3 text-right">Source / Updated</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {loading ? (
+                            <tr><td colSpan={10} className="py-10 text-center text-foreground/45">Loading NSE equities...</td></tr>
+                        ) : data.items.length === 0 ? (
+                            <tr><td colSpan={10} className="py-10 text-center text-foreground/45">No NSE stocks found. Click "Refresh NSE Master" to sync dynamically.</td></tr>
+                        ) : data.items.map(s => (
+                            <tr key={s.symbol} className="border-b border-border/20 hover:bg-foreground/5">
+                                <td className="py-3 px-3">
+                                    <Link to={`/stocks/${s.symbol}`} className="font-bold text-primary hover:underline">{s.symbol}</Link>
+                                    <p className="text-[11px] text-foreground/45 truncate max-w-[220px]">{s.company_name}</p>
+                                </td>
+                                <td className="py-3 px-3 font-semibold">{formatINR(s.current_price)}</td>
+                                <td className={`py-3 px-3 font-semibold ${(s.return_1d || 0) >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>{formatPct(s.return_1d)}</td>
+                                <td className={`py-3 px-3 ${(s.return_1m || 0) >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>{formatPct(s.return_1m)}</td>
+                                <td className="py-3 px-3">{formatMarketCap(s.market_cap)}</td>
+                                <td className="py-3 px-3">{formatNum(s.pe_ratio, 1)}</td>
+                                <td className="py-3 px-3">{formatNum(s.roe, 1, '%')}</td>
+                                <td className="py-3 px-3">{formatNum(s.rsi_14, 1)}</td>
+                                <td className="py-3 px-3">{s.latest_signal ? <SignalBadge value={s.latest_signal} /> : '—'}</td>
+                                <td className="py-3 px-3 text-right text-[11px] text-foreground/45">
+                                    <div>{s.data_source}</div>
+                                    <div>{formatTimestamp(s.last_updated)}</div>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+
+            {/* Pagination */}
+            <div className="flex items-center justify-between text-sm">
+                <span className="text-foreground/55">
+                    Page <strong>{data.page}</strong> of <strong>{data.total_pages}</strong> ({data.total.toLocaleString('en-IN')} stocks)
+                </span>
+                <div className="flex gap-2">
+                    <button disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl border border-border bg-card disabled:opacity-40">
+                        <ChevronLeft size={16} /> Prev
+                    </button>
+                    <button disabled={page >= data.total_pages} onClick={() => setPage(p => p + 1)}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl border border-border bg-card disabled:opacity-40">
+                        Next <ChevronRight size={16} />
+                    </button>
+                </div>
+            </div>
         </div>
     );
 };

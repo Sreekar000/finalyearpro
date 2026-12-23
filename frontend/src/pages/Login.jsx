@@ -19,7 +19,7 @@ const Login = () => {
             login(res.data.token, res.data.user);
             navigate('/');
         } catch (err) {
-            setError(err.response?.data?.message || 'Login failed');
+            setError(err.response?.data?.detail || err.response?.data?.message || 'Login failed');
         }
     };
 
@@ -30,8 +30,8 @@ const Login = () => {
                     <div className="bg-primary/10 p-4 rounded-2xl mb-4">
                         <TrendingUp size={40} className="text-primary" />
                     </div>
-                    <h2 className="text-2xl font-bold">Welcome Back</h2>
-                    <p className="text-foreground/60">Log in to your account</p>
+                    <h2 className="text-2xl font-bold text-center">StockDSS AI</h2>
+                    <p className="text-foreground/60 text-xs text-center mt-1">AI/ML Stock Market Decision-Support Platform</p>
                 </div>
 
                 {error && <div className="bg-red-500/10 text-red-500 p-3 rounded-lg mb-6 text-sm">{error}</div>}
